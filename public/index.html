@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3Speak Encoder Report Generator</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: #0f1117;
+      color: #e2e8f0;
+      min-height: 100vh;
+    }
+
+    header {
+      background: #1a1d2e;
+      border-bottom: 1px solid #2d3148;
+      padding: 16px 24px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    header h1 {
+      font-size: 18px;
+      font-weight: 600;
+      color: #e31337;
+    }
+
+    header span {
+      font-size: 13px;
+      color: #64748b;
+    }
+
+    .container { max-width: 1100px; margin: 0 auto; padding: 24px; }
+
+    .card {
+      background: #1a1d2e;
+      border: 1px solid #2d3148;
+      border-radius: 10px;
+      padding: 20px;
+      margin-bottom: 20px;
+    }
+
+    .card h2 {
+      font-size: 14px;
+      font-weight: 600;
+      color: #94a3b8;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 16px;
+    }
+
+    .row { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field label { font-size: 12px; color: #64748b; }
+    .field input, .field select {
+      background: #0f1117;
+      border: 1px solid #2d3148;
+      border-radius: 6px;
+      color: #e2e8f0;
+      padding: 8px 12px;
+      font-size: 14px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    .field input:focus, .field select:focus { border-color: #e31337; }
+
+    .btn {
+      padding: 9px 20px;
+      border-radius: 6px;
+      border: none;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn-primary { background: #e31337; color: #fff; }
+    .btn-secondary { background: #2d3148; color: #e2e8f0; }
+    .btn-hive { background: #e31337; color: #fff; font-size: 15px; padding: 11px 28px; }
+    .btn:not(:disabled):hover { opacity: 0.85; }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+
+    .stat {
+      background: #0f1117;
+      border: 1px solid #2d3148;
+      border-radius: 8px;
+      padding: 14px;
+      text-align: center;
+    }
+    .stat .value { font-size: 26px; font-weight: 700; color: #e31337; }
+    .stat .label { font-size: 11px; color: #64748b; margin-top: 4px; text-transform: uppercase; letter-spacing: 0.06em; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      text-align: left;
+      padding: 8px 12px;
+      background: #0f1117;
+      color: #64748b;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    td { padding: 9px 12px; border-top: 1px solid #1e2235; }
+    tr:hover td { background: #1e2235; }
+
+    .hive-acct { color: #e31337; font-weight: 500; }
+    .pct-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .pct-bar-fill {
+      height: 6px;
+      background: #e31337;
+      border-radius: 3px;
+      min-width: 2px;
+    }
+
+    .tabs { display: flex; gap: 2px; margin-bottom: 16px; }
+    .tab {
+      padding: 7px 16px;
+      background: #0f1117;
+      border: 1px solid #2d3148;
+      border-radius: 6px;
+      font-size: 13px;
+      cursor: pointer;
+      color: #64748b;
+      transition: all 0.15s;
+    }
+    .tab.active { background: #2d3148; color: #e2e8f0; border-color: #3d4268; }
+
+    #markdown-preview {
+      background: #0f1117;
+      border: 1px solid #2d3148;
+      border-radius: 8px;
+      padding: 20px;
+      font-family: 'SFMono-Regular', Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.7;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 500px;
+      overflow-y: auto;
+      color: #94a3b8;
+    }
+
+    .beneficiary-list { display: flex; flex-direction: column; gap: 6px; }
+    .beneficiary-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #0f1117;
+      border: 1px solid #2d3148;
+      border-radius: 6px;
+      padding: 8px 14px;
+      font-size: 13px;
+    }
+    .beneficiary-row .acct { color: #e31337; font-weight: 500; }
+    .beneficiary-row .weight { color: #64748b; font-size: 12px; }
+
+    .post-form { display: flex; flex-direction: column; gap: 14px; }
+    .post-form .row { align-items: flex-start; }
+
+    .notice {
+      background: #1e2235;
+      border: 1px solid #2d3148;
+      border-radius: 6px;
+      padding: 10px 14px;
+      font-size: 12px;
+      color: #94a3b8;
+    }
+
+    .hidden { display: none; }
+    .error { color: #f87171; font-size: 13px; padding: 8px 0; }
+    .success { color: #4ade80; font-size: 13px; padding: 8px 0; }
+
+    .spinner {
+      display: inline-block;
+      width: 14px;
+      height: 14px;
+      border: 2px solid rgba(255,255,255,0.3);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: spin 0.6s linear infinite;
+      vertical-align: middle;
+      margin-right: 6px;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>3Speak Encoder Report</h1>
+  <span>Weekly activity report generator</span>
+</header>
+
+<div class="container">
+
+  <!-- Date Range -->
+  <div class="card">
+    <h2>Date Range</h2>
+    <div class="row">
+      <div class="field">
+        <label>Week</label>
+        <select id="week-select"></select>
+      </div>
+      <div class="field">
+        <label>From</label>
+        <input type="date" id="from-date" />
+      </div>
+      <div class="field">
+        <label>To (exclusive)</label>
+        <input type="date" id="to-date" />
+      </div>
+      <button class="btn btn-primary" id="generate-btn">Generate Report</button>
+    </div>
+    <div id="range-error" class="error hidden"></div>
+  </div>
+
+  <!-- Stats -->
+  <div id="stats-section" class="hidden">
+    <div class="card">
+      <h2>Summary — Week <span id="week-num"></span></h2>
+      <div class="stats-grid">
+        <div class="stat"><div class="value" id="stat-jobs">—</div><div class="label">Total Jobs</div></div>
+        <div class="stat"><div class="value" id="stat-nodes">—</div><div class="label">Active Nodes</div></div>
+        <div class="stat"><div class="value" id="stat-accounts">—</div><div class="label">Hive Accounts</div></div>
+        <div class="stat"><div class="value" id="stat-avg">—</div><div class="label">Avg Encode Time</div></div>
+        <div class="stat"><div class="value" id="stat-total-time">—</div><div class="label">Total Encode Time</div></div>
+      </div>
+
+      <div class="tabs">
+        <div class="tab active" data-tab="nodes">Encoder Nodes</div>
+        <div class="tab" data-tab="accounts">By Account</div>
+        <div class="tab" data-tab="rewards">Reward Split</div>
+      </div>
+
+      <div id="tab-nodes">
+        <table>
+          <thead><tr><th>Encoder Node</th><th>Hive Account</th><th>Jobs</th><th>Success</th></tr></thead>
+          <tbody id="nodes-tbody"></tbody>
+        </table>
+      </div>
+
+      <div id="tab-accounts" class="hidden">
+        <table>
+          <thead><tr><th>Hive Account</th><th>Total Jobs</th><th>Share</th></tr></thead>
+          <tbody id="accounts-tbody"></tbody>
+        </table>
+      </div>
+
+      <div id="tab-rewards" class="hidden">
+        <table>
+          <thead><tr><th>Hive Account</th><th>Jobs</th><th>%</th><th>Beneficiary Weight</th></tr></thead>
+          <tbody id="rewards-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Post Preview -->
+    <div class="card">
+      <h2>Post Preview</h2>
+      <div id="markdown-preview"></div>
+    </div>
+
+    <!-- Post to Hive -->
+    <div class="card">
+      <h2>Post to Hive</h2>
+
+      <div class="notice" style="margin-bottom:16px">
+        Hive Keychain browser extension is required. Beneficiaries are auto-computed from job share, sorted alphabetically, and capped at 8 accounts.
+      </div>
+
+      <div class="post-form">
+        <div class="row">
+          <div class="field">
+            <label>Author account</label>
+            <input type="text" id="post-author" value="threespeak" />
+          </div>
+          <div class="field">
+            <label>Community (optional)</label>
+            <input type="text" id="post-community" placeholder="hive-181335" />
+          </div>
+          <div class="field">
+            <label>Tags (comma-separated)</label>
+            <input type="text" id="post-tags" value="encoding,threespeak,hive,decentralization" style="width:280px" />
+          </div>
+        </div>
+
+        <div>
+          <div class="field" style="margin-bottom:8px"><label>Beneficiaries (auto-computed)</label></div>
+          <div class="beneficiary-list" id="beneficiary-list"></div>
+        </div>
+
+        <div>
+          <button class="btn btn-hive" id="post-btn">Post with Hive Keychain</button>
+          <div id="post-status"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
