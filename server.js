@@ -2,14 +2,23 @@ require('dotenv').config();
 const express = require('express');
 const mongoose = require('mongoose');
 const path = require('path');
+const cron = require('node-cron');
+const dhive = require('@hiveio/dhive');
 
 const app = express();
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
+// ── Constants ─────────────────────────────────────────────────────────────────
+
+const BUTTER_ENCODER_NAME = 'Butter';
+const BUTTER_HIVE_ACCOUNT = 'joseamenac';
+
+const hiveClient = new dhive.Client(['https://api.hive.blog', 'https://api.deathwing.me']);
+
 // ── DB connection ─────────────────────────────────────────────────────────────
 
-const ENCODER_DB = process.env.ENCODER_DB_NAME || 'spk-encoder-gateway';
+const ENCODER_DB = process.env.ENCODER_DB_NAME || 'threespeak';
 let db;
 
 async function connectDb() {
@@ -28,7 +37,6 @@ function isoWeek(date) {
 }
 
 function weekBounds(year, week) {
-  // ISO week: Monday-based
   const jan4 = new Date(Date.UTC(year, 0, 4));
   const startOfWeek1 = new Date(jan4);
   startOfWeek1.setUTCDate(jan4.getUTCDate() - (jan4.getUTCDay() || 7) + 1);
@@ -37,6 +45,15 @@ function weekBounds(year, week) {
   const to = new Date(from);
   to.setUTCDate(from.getUTCDate() + 7);
   return { from, to };
+}
+
+function lastWeekBounds() {
+  const now = new Date();
+  const week = isoWeek(now);
+  const year = now.getFullYear();
+  const lastWeek = week > 1 ? week - 1 : 52;
+  const lastYear = week > 1 ? year : year - 1;
+  return weekBounds(lastYear, lastWeek);
 }
 
 function msToHuman(ms) {
@@ -50,72 +67,109 @@ function msToHuman(ms) {
 // ── Aggregation ───────────────────────────────────────────────────────────────
 
 async function buildReport(from, to) {
-  const jobs = db.collection('jobs');
+  const embedJobs = db.collection('embed-jobs');
 
   const pipeline = [
+    // All jobs in range, regardless of status
     {
       $match: {
-        status: 'complete',
-        completed_at: { $gte: new Date(from), $lt: new Date(to) },
-        assigned_to: { $ne: null },
+        createdAt: { $gte: new Date(from), $lt: new Date(to) },
+        assignedWorker: { $ne: null },
       },
     },
+    // Join with embed-encoders on assignedWorker → name
     {
       $lookup: {
-        from: 'cluster_nodes',
-        localField: 'assigned_to',
-        foreignField: 'id',
-        as: 'node',
+        from: 'embed-encoders',
+        localField: 'assignedWorker',
+        foreignField: 'name',
+        as: 'encoder',
       },
     },
-    { $unwind: { path: '$node', preserveNullAndEmptyArrays: true } },
+    { $unwind: { path: '$encoder', preserveNullAndEmptyArrays: true } },
+    // Keep only community encoders and Butter
+    {
+      $match: {
+        $or: [
+          { 'encoder.access': 'community' },
+          { 'encoder.name': BUTTER_ENCODER_NAME },
+        ],
+      },
+    },
+    // Count completed and failed per encoder worker
     {
       $group: {
-        _id: '$assigned_to',
-        nodeName: { $first: { $ifNull: ['$node.name', '$assigned_to'] } },
-        hiveAccount: { $first: '$node.cryptoAccounts.hive' },
-        jobs: { $sum: 1 },
+        _id: '$assignedWorker',
+        encoderName: { $first: '$encoder.name' },
+        encoderAccess: { $first: '$encoder.access' },
+        hiveAccountRaw: { $first: '$encoder.hiveAccount' },
+        displayName: { $first: '$encoder.displayName' },
+        completed: {
+          $sum: { $cond: [{ $eq: ['$status', 'completed'] }, 1, 0] },
+        },
+        failed: {
+          $sum: { $cond: [{ $in: ['$status', ['failed', 'error']] }, 1, 0] },
+        },
         totalDurationMs: {
           $sum: {
             $cond: [
-              { $and: [{ $ifNull: ['$start_date', false] }, { $ifNull: ['$completed_at', false] }] },
-              { $subtract: ['$completed_at', '$start_date'] },
+              {
+                $and: [
+                  { $ifNull: ['$assignedAt', false] },
+                  { $ifNull: ['$webhookReceivedAt', false] },
+                  { $eq: ['$status', 'completed'] },
+                ],
+              },
+              { $subtract: ['$webhookReceivedAt', '$assignedAt'] },
               0,
             ],
           },
         },
       },
     },
-    { $sort: { jobs: -1 } },
+    { $sort: { completed: -1 } },
   ];
 
-  const nodes = await jobs.aggregate(pipeline).toArray();
+  const rawNodes = await embedJobs.aggregate(pipeline).toArray();
 
-  const totalJobs = nodes.reduce((s, n) => s + n.jobs, 0);
+  // Resolve hive accounts (Butter is hardcoded)
+  const nodes = rawNodes.map((n) => ({
+    ...n,
+    hiveAccount: n.encoderName === BUTTER_ENCODER_NAME ? BUTTER_HIVE_ACCOUNT : (n.hiveAccountRaw || n._id),
+    label: n.displayName || n.encoderName || n._id,
+  }));
+
+  const totalCompleted = nodes.reduce((s, n) => s + n.completed, 0);
+  const totalFailed = nodes.reduce((s, n) => s + n.failed, 0);
+  const totalJobs = totalCompleted + totalFailed;
   const totalDurationMs = nodes.reduce((s, n) => s + n.totalDurationMs, 0);
-  const avgDurationMs = totalJobs > 0 ? Math.round(totalDurationMs / totalJobs) : 0;
+  const avgDurationMs = totalCompleted > 0 ? Math.round(totalDurationMs / totalCompleted) : 0;
 
-  // Aggregate by Hive account (some operators run multiple nodes)
+  // Aggregate by Hive account (operators with multiple nodes are combined)
   const accountMap = {};
   for (const n of nodes) {
-    const acct = n.hiveAccount || n._id;
-    if (!accountMap[acct]) accountMap[acct] = { hiveAccount: acct, jobs: 0 };
-    accountMap[acct].jobs += n.jobs;
+    const acct = n.hiveAccount;
+    if (!accountMap[acct]) accountMap[acct] = { hiveAccount: acct, completed: 0, failed: 0 };
+    accountMap[acct].completed += n.completed;
+    accountMap[acct].failed += n.failed;
   }
   const byAccount = Object.values(accountMap)
-    .sort((a, b) => b.jobs - a.jobs)
+    .sort((a, b) => b.completed - a.completed)
     .map((a) => ({
       ...a,
-      percentage: totalJobs > 0 ? Math.round((a.jobs / totalJobs) * 100) : 0,
+      percentage: totalCompleted > 0 ? Math.round((a.completed / totalCompleted) * 100) : 0,
+      successRate: a.completed + a.failed > 0
+        ? Math.round((a.completed / (a.completed + a.failed)) * 100)
+        : 100,
     }));
 
-  // Beneficiaries: top 8 by jobs, sorted alphabetically (Hive protocol requirement)
+  // Beneficiaries: top 8 by completed jobs, sorted alphabetically (Hive protocol requirement)
   const topAccounts = [...byAccount].slice(0, 8);
-  const topTotal = topAccounts.reduce((s, a) => s + a.jobs, 0);
+  const topTotal = topAccounts.reduce((s, a) => s + a.completed, 0);
   const beneficiaries = topAccounts
     .map((a) => ({
       account: a.hiveAccount,
-      weight: Math.round((a.jobs / topTotal) * 10000),
+      weight: topTotal > 0 ? Math.round((a.completed / topTotal) * 10000) : 0,
     }))
     .sort((a, b) => a.account.localeCompare(b.account));
 
@@ -134,15 +188,20 @@ async function buildReport(from, to) {
     weekNumber: week,
     year,
     totalJobs,
+    totalCompleted,
+    totalFailed,
     totalDurationMs,
     avgDurationMs,
     activeNodes: nodes.length,
     activeAccounts: byAccount.length,
     nodes: nodes.map((n) => ({
-      nodeName: n.nodeName,
-      hiveAccount: n.hiveAccount || '(unknown)',
-      jobs: n.jobs,
-      successRate: '100%',
+      label: n.label,
+      hiveAccount: n.hiveAccount,
+      completed: n.completed,
+      failed: n.failed,
+      successRate: n.completed + n.failed > 0
+        ? `${Math.round((n.completed / (n.completed + n.failed)) * 100)}%`
+        : '100%',
     })),
     byAccount,
     beneficiaries,
@@ -152,38 +211,39 @@ async function buildReport(from, to) {
 // ── Markdown generator ────────────────────────────────────────────────────────
 
 function buildMarkdown(report) {
-  const { weekNumber, year, totalJobs, avgDurationMs, totalDurationMs, activeNodes, activeAccounts, nodes, byAccount } = report;
+  const {
+    weekNumber, year, totalCompleted, totalFailed, avgDurationMs, totalDurationMs,
+    activeNodes, activeAccounts, nodes, byAccount,
+  } = report;
 
   const nodeTable = [
-    '| Encoder Node | Hive Account | Jobs | Success |',
-    '|---|---|---|---|',
-    ...nodes.map((n) => `| ${n.nodeName} | @${n.hiveAccount} | ${n.jobs} | ${n.successRate} |`),
+    '| Encoder Node | Hive Account | Completed | Failed | Success Rate |',
+    '|---|---|---|---|---|',
+    ...nodes.map((n) => `| ${n.label} | @${n.hiveAccount} | ${n.completed} | ${n.failed} | ${n.successRate} |`),
   ].join('\n');
 
   const accountTable = [
-    '| Hive Account | Total Jobs |',
-    '|---|---|',
-    ...byAccount.map((a) => `| @${a.hiveAccount} | ${a.jobs} |`),
-    `| **Total** | **${totalJobs}** |`,
+    '| Hive Account | Completed Jobs | Failed Jobs |',
+    '|---|---|---|',
+    ...byAccount.map((a) => `| @${a.hiveAccount} | ${a.completed} | ${a.failed} |`),
+    `| **Total** | **${totalCompleted}** | **${totalFailed}** |`,
   ].join('\n');
 
   const rewardTable = [
-    `| Hive Account | Jobs | Percentage |`,
+    '| Hive Account | Jobs | Percentage |',
     '|---|---|---|',
-    ...byAccount.map((a) => `| @${a.hiveAccount} | ${a.jobs} | ${a.percentage}% |`),
-    `| **Total** | **${totalJobs}** | **100%** |`,
+    ...byAccount.map((a) => `| @${a.hiveAccount} | ${a.completed} | ${a.percentage}% |`),
+    `| **Total** | **${totalCompleted}** | **100%** |`,
   ].join('\n');
 
-  const successNote =
-    nodes.every((n) => n.successRate === '100%')
-      ? '- **100% success rate** across all nodes — a clean week.'
-      : '';
+  const allPerfect = nodes.every((n) => n.successRate === '100%');
+  const successNote = allPerfect ? '- **100% success rate** across all nodes — a clean week.' : '';
 
   return `![3Speak Encoder Network](https://images.hive.blog/0x0/https://files.peakd.com/file/peakd-hive/eddie-3speak/Eo6DF1G75FXBGvGKkKoSBHKeXSKLQaW5riEfLNkqktVRVi4WR9kETH9Mqve3jg8PVpD.png)
 
 This is the weekly activity report for the 3Speak decentralized encoding network. The report covers encoder node activity, aggregated output per Hive account, and reward distribution based on work completed during the week.
 
-This week, **${totalJobs} encoding job${totalJobs !== 1 ? 's' : ''}** were processed across ${activeNodes} active encoder node${activeNodes !== 1 ? 's' : ''} operated by ${activeAccounts} Hive account${activeAccounts !== 1 ? 's' : ''}, with an average encoding time of **${msToHuman(avgDurationMs)}** and a total encoding time of **${msToHuman(totalDurationMs)}**.
+This week, **${totalCompleted} encoding job${totalCompleted !== 1 ? 's' : ''}** were completed across ${activeNodes} active encoder node${activeNodes !== 1 ? 's' : ''} operated by ${activeAccounts} Hive account${activeAccounts !== 1 ? 's' : ''}, with an average encoding time of **${msToHuman(avgDurationMs)}** and a total encoding time of **${msToHuman(totalDurationMs)}**.
 
 ---
 
@@ -229,13 +289,56 @@ https://discord.gg/NSFS2VGj83
 *Thank you to all encoder operators for keeping the 3Speak network decentralized and running strong.*`;
 }
 
+// ── Hive posting (server-side) ────────────────────────────────────────────────
+
+async function postReportToHive(report) {
+  const key = dhive.PrivateKey.fromString(process.env.HIVE_POSTING_KEY);
+  const author = process.env.HIVE_POST_AUTHOR;
+  const markdown = buildMarkdown(report);
+  const title = `3Speak Encoder Network Weekly Activity Report — Week ${report.weekNumber}`;
+  const permlink = `3speak-encoder-report-week-${report.weekNumber}-${report.year}`;
+  const tags = (process.env.HIVE_POST_TAGS || 'encoding,threespeak,hive,decentralization')
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const community = (process.env.HIVE_POST_COMMUNITY || '').trim();
+  const parentPerm = community || tags[0];
+
+  const comment = {
+    parent_author: '',
+    parent_permlink: parentPerm,
+    author,
+    permlink,
+    title,
+    body: markdown,
+    json_metadata: JSON.stringify({
+      format: 'markdown',
+      app: 'encoder-report/2.0',
+      tags,
+      ...(community ? { community } : {}),
+    }),
+  };
+
+  const commentOptions = {
+    author,
+    permlink,
+    max_accepted_payout: '1000000.000 HBD',
+    percent_hbd: 10000,
+    allow_votes: true,
+    allow_curation_rewards: true,
+    extensions: [[0, { beneficiaries: report.beneficiaries }]],
+  };
+
+  await hiveClient.broadcast.commentWithOptions(comment, commentOptions, key);
+  return permlink;
+}
+
 // ── Routes ────────────────────────────────────────────────────────────────────
 
 app.get('/api/week-bounds', (req, res) => {
   const now = new Date();
   const week = isoWeek(now);
   const year = now.getFullYear();
-  // Default to last completed week
   const lastWeek = week > 1 ? week - 1 : 52;
   const lastYear = week > 1 ? year : year - 1;
   const bounds = weekBounds(lastYear, lastWeek);
@@ -261,7 +364,7 @@ app.get('/api/report/markdown', async (req, res) => {
     const report = await buildReport(from, to);
     const markdown = buildMarkdown(report);
     const title = `3Speak Encoder Network Weekly Activity Report — Week ${report.weekNumber}`;
-    const permlink = `3speak-encoder-network-weekly-activity-report-week-${report.weekNumber}`;
+    const permlink = `3speak-encoder-report-week-${report.weekNumber}-${report.year}`;
     res.json({ markdown, title, permlink, beneficiaries: report.beneficiaries, weekNumber: report.weekNumber });
   } catch (err) {
     console.error(err);
@@ -269,11 +372,47 @@ app.get('/api/report/markdown', async (req, res) => {
   }
 });
 
+app.post('/api/post-report', async (req, res) => {
+  try {
+    if (!process.env.HIVE_POSTING_KEY || !process.env.HIVE_POST_AUTHOR) {
+      return res.status(503).json({ error: 'HIVE_POSTING_KEY and HIVE_POST_AUTHOR must be set in .env' });
+    }
+    const { from, to } = req.body;
+    if (!from || !to) return res.status(400).json({ error: 'from and to are required' });
+    const report = await buildReport(from, to);
+    const permlink = await postReportToHive(report);
+    console.log(`[post] Posted encoder report — Week ${report.weekNumber}, permlink: ${permlink}`);
+    res.json({ permlink, weekNumber: report.weekNumber });
+  } catch (err) {
+    console.error('[post] Error:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ── Start ─────────────────────────────────────────────────────────────────────
 
 const PORT = process.env.PORT || 3000;
+
 connectDb().then(() => {
   app.listen(PORT, () => console.log(`Encoder report server running at http://localhost:${PORT}`));
+
+  // Sunday midnight UTC — auto-post last week's report
+  cron.schedule('0 0 * * 0', async () => {
+    try {
+      if (!process.env.HIVE_POSTING_KEY || !process.env.HIVE_POST_AUTHOR) {
+        console.warn('[cron] Skipping auto-post: HIVE_POSTING_KEY or HIVE_POST_AUTHOR not configured');
+        return;
+      }
+      const { from, to } = lastWeekBounds();
+      const report = await buildReport(from, to);
+      const permlink = await postReportToHive(report);
+      console.log(`[cron] Auto-posted encoder report — Week ${report.weekNumber}, permlink: ${permlink}`);
+    } catch (err) {
+      console.error('[cron] Auto-post failed:', err.message);
+    }
+  }, { timezone: 'UTC' });
+
+  console.log('[cron] Sunday midnight UTC auto-post scheduled');
 }).catch((err) => {
   console.error('Failed to connect to MongoDB:', err.message);
   process.exit(1);

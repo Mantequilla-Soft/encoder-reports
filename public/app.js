@@ -10,6 +10,7 @@ async function init() {
   await populateWeekSelect();
   document.getElementById('generate-btn').addEventListener('click', generateReport);
   document.getElementById('post-btn').addEventListener('click', postToHive);
+  document.getElementById('server-post-btn').addEventListener('click', postViaServer);
   document.getElementById('week-select').addEventListener('change', onWeekChange);
   document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', onTab));
 }
@@ -129,7 +130,8 @@ async function generateReport() {
 
 function renderStats(r) {
   document.getElementById('week-num').textContent = r.weekNumber;
-  document.getElementById('stat-jobs').textContent = r.totalJobs;
+  document.getElementById('stat-jobs').textContent = r.totalCompleted;
+  document.getElementById('stat-failed').textContent = r.totalFailed;
   document.getElementById('stat-nodes').textContent = r.activeNodes;
   document.getElementById('stat-accounts').textContent = r.activeAccounts;
   document.getElementById('stat-avg').textContent = msToHuman(r.avgDurationMs);
@@ -139,9 +141,10 @@ function renderStats(r) {
   const nodesTbody = document.getElementById('nodes-tbody');
   nodesTbody.innerHTML = r.nodes.map((n) => `
     <tr>
-      <td>${escHtml(n.nodeName)}</td>
+      <td>${escHtml(n.label)}</td>
       <td class="hive-acct">@${escHtml(n.hiveAccount)}</td>
-      <td>${n.jobs}</td>
+      <td>${n.completed}</td>
+      <td style="color:${n.failed > 0 ? '#f87171' : '#4ade80'}">${n.failed}</td>
       <td style="color:#4ade80">${n.successRate}</td>
     </tr>
   `).join('');
@@ -151,7 +154,7 @@ function renderStats(r) {
   accountsTbody.innerHTML = r.byAccount.map((a) => `
     <tr>
       <td class="hive-acct">@${escHtml(a.hiveAccount)}</td>
-      <td>${a.jobs}</td>
+      <td>${a.completed}</td>
       <td>
         <div class="pct-bar">
           <div class="pct-bar-fill" style="width:${a.percentage * 1.4}px"></div>
@@ -169,7 +172,7 @@ function renderStats(r) {
     return `
     <tr>
       <td class="hive-acct">@${escHtml(a.hiveAccount)}</td>
-      <td>${a.jobs}</td>
+      <td>${a.completed}</td>
       <td>${a.percentage}%</td>
       <td style="color:#94a3b8">${weight}</td>
     </tr>`;
@@ -275,6 +278,43 @@ function postToHive() {
       }
     }
   );
+}
+
+// ── Post via server key ────────────────────────────────────────────────────────
+
+async function postViaServer() {
+  const statusEl = document.getElementById('post-status');
+
+  if (!currentReport) {
+    showStatus(statusEl, 'Generate the report first.', 'error');
+    return;
+  }
+
+  const from = document.getElementById('from-date').value;
+  const to = document.getElementById('to-date').value;
+
+  const btn = document.getElementById('server-post-btn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span>Posting…';
+
+  try {
+    const res = await fetch('/api/post-report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        from: new Date(from).toISOString(),
+        to: new Date(to).toISOString(),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    showStatus(statusEl, `Posted! permlink: ${data.permlink}`, 'success');
+  } catch (e) {
+    showStatus(statusEl, `Error: ${e.message}`, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Post via Server Key';
+  }
 }
 
 // ── Utilities ──────────────────────────────────────────────────────────────────

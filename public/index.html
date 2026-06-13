@@ -234,7 +234,8 @@
     <div class="card">
       <h2>Summary — Week <span id="week-num"></span></h2>
       <div class="stats-grid">
-        <div class="stat"><div class="value" id="stat-jobs">—</div><div class="label">Total Jobs</div></div>
+        <div class="stat"><div class="value" id="stat-jobs">—</div><div class="label">Completed</div></div>
+        <div class="stat"><div class="value" id="stat-failed" style="color:#f87171">—</div><div class="label">Failed</div></div>
         <div class="stat"><div class="value" id="stat-nodes">—</div><div class="label">Active Nodes</div></div>
         <div class="stat"><div class="value" id="stat-accounts">—</div><div class="label">Hive Accounts</div></div>
         <div class="stat"><div class="value" id="stat-avg">—</div><div class="label">Avg Encode Time</div></div>
@@ -249,7 +250,7 @@
 
       <div id="tab-nodes">
         <table>
-          <thead><tr><th>Encoder Node</th><th>Hive Account</th><th>Jobs</th><th>Success</th></tr></thead>
+          <thead><tr><th>Encoder Node</th><th>Hive Account</th><th>Completed</th><th>Failed</th><th>Success Rate</th></tr></thead>
           <tbody id="nodes-tbody"></tbody>
         </table>
       </div>
@@ -304,8 +305,9 @@
           <div class="beneficiary-list" id="beneficiary-list"></div>
         </div>
 
-        <div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
           <button class="btn btn-hive" id="post-btn">Post with Hive Keychain</button>
+          <button class="btn btn-secondary" id="server-post-btn">Post via Server Key</button>
           <div id="post-status"></div>
         </div>
       </div>

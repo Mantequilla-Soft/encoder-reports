@@ -1,29 +1,30 @@
 # 3Speak Encoder Network — Weekly Report Generator
 
-A simple web tool that generates and publishes the weekly activity report for the [3Speak](https://3speak.tv) decentralized encoder network.
+A web tool that generates and auto-publishes the weekly activity report for the [3Speak](https://3speak.tv) decentralized encoder network.
 
-It pulls job data from MongoDB, computes the reward distribution by Hive account, generates the standardized markdown post, and publishes it directly to the Hive blockchain via Hive Keychain — with beneficiaries pre-wired from the actual encoding work done that week.
+It pulls job data from MongoDB, computes reward distribution by Hive account, generates the standardized markdown post, and can publish it to Hive either via a server-side posting key (automated cron) or via the Hive Keychain browser extension (manual).
 
 ---
 
 ## Features
 
 - **Date range picker** — select by ISO week number or custom from/to dates
-- **Live stats tables** — encoder nodes, aggregated jobs by account, reward percentages
-- **Auto beneficiaries** — weights computed from job share, sorted alphabetically (Hive protocol requirement), capped at 8 accounts
+- **Live stats tables** — encoder nodes, aggregated jobs by account, reward percentages, failure counts
+- **Auto beneficiaries** — weights computed from completed job share, sorted alphabetically (Hive protocol requirement), capped at 8 accounts
 - **Post preview** — full markdown preview before publishing
-- **One-click publish** — Hive Keychain `requestPost` with beneficiaries baked in
+- **Two publish paths** — Hive Keychain (browser, manual) or server-side posting key (automated)
+- **Sunday cron** — auto-posts last week's report every Sunday at midnight UTC
 
 ---
 
 ## Stack
 
-- **Backend:** Node.js + Express
-- **Database:** MongoDB (`spk-encoder-gateway` database)
-  - `jobs` collection — completed encoding jobs
-  - `cluster_nodes` collection — DID → node name + Hive account mapping
+- **Backend:** Node.js + Express + node-cron
+- **Database:** MongoDB (`threespeak` database)
+  - `embed-jobs` collection — encoding jobs with status, worker, timestamps
+  - `embed-encoders` collection — encoder metadata including Hive account and access level
 - **Frontend:** Plain HTML + vanilla JS (no build step)
-- **Auth:** [Hive Keychain](https://hive-keychain.com/) browser extension
+- **Blockchain:** [@hiveio/dhive](https://github.com/nicedoc/dhive) for server-side posting; [Hive Keychain](https://hive-keychain.com/) for browser posting
 
 ---
 
@@ -35,7 +36,7 @@ npm install
 
 # 2. Configure environment
 cp .env.example .env
-# Edit .env with your MongoDB URI
+# Edit .env — at minimum set MONGODB_URI
 
 # 3. Start the server
 npm start
@@ -43,7 +44,7 @@ npm start
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in a browser that has Hive Keychain installed.
+Open `http://localhost:<PORT>` in your browser.
 
 ---
 
@@ -51,28 +52,34 @@ Open [http://localhost:3000](http://localhost:3000) in a browser that has Hive K
 
 | Variable | Default | Description |
 |---|---|---|
-| `MONGODB_URI` | — | MongoDB connection string |
-| `ENCODER_DB_NAME` | `spk-encoder-gateway` | Database name |
+| `MONGODB_URI` | — | MongoDB connection string (required) |
+| `ENCODER_DB_NAME` | `threespeak` | Database name |
 | `PORT` | `3000` | Server port |
+| `HIVE_POSTING_KEY` | — | WIF private posting key (required for server-side post + cron) |
+| `HIVE_POST_AUTHOR` | — | Hive account to post as (required for server-side post + cron) |
+| `HIVE_POST_COMMUNITY` | — | Community tag, e.g. `hive-181335` (optional) |
+| `HIVE_POST_TAGS` | `encoding,threespeak,...` | Comma-separated tags (optional) |
+
+The Keychain publish path works without any `HIVE_*` env vars. The server-side post and Sunday cron require `HIVE_POSTING_KEY` + `HIVE_POST_AUTHOR`.
 
 ---
 
 ## How It Works
 
-1. **Query** — fetches `jobs` where `status = 'complete'` and `completed_at` falls within the selected date range
-2. **Resolve** — joins with `cluster_nodes` via the `assigned_to` DID field to get node name and Hive account
-3. **Aggregate** — groups by node, then by Hive account (operators with multiple nodes are combined), computes job counts and reward percentages
-4. **Generate** — fills in the standardized post template (same format every week)
-5. **Publish** — calls `hive_keychain.requestPost` with the beneficiary array derived from step 3
+1. **Query** — fetches `embed-jobs` where `createdAt` falls within the selected date range
+2. **Resolve** — joins with `embed-encoders` via `assignedWorker` → `name` to get the Hive account
+3. **Filter** — only community encoders (`access: "community"`) and the Butter encoder (mapped to `@joseamenac`) are included; all other managed encoders are excluded
+4. **Aggregate** — groups by Hive account, counts completed and failed jobs, computes success rates and reward percentages
+5. **Generate** — fills the standardized post template
+6. **Publish** — either `hive_keychain.requestPost` (browser) or `dhive.broadcast.commentWithOptions` (server), both with beneficiaries baked in
 
 ---
 
-## Roadmap
+## Automated Posting
 
-- [ ] Cron-based automated posting (no manual trigger needed)
-- [ ] Previous week comparison in post body
-- [ ] Configurable platform beneficiary cut
-- [ ] Email/Discord alert on post success
+A `node-cron` job runs every **Sunday at midnight UTC** and automatically posts the previous week's report. It only runs if `HIVE_POSTING_KEY` and `HIVE_POST_AUTHOR` are set in the environment; otherwise it logs a warning and skips.
+
+You can also trigger a server-side post manually from the UI using the **"Post via Server Key"** button.
 
 ---
 
